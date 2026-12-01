@@ -6,8 +6,10 @@ use doodle::{Expr, Format, FormatRef, IntoLabel, Label, helper::*};
 ///
 /// - `$$` makes the block yield that field's value alone, rather than a record. Every other
 ///   field, before or after it, is then bound but not kept. At most one field may be `$$`.
-/// - `@x` (a DaeDaLus local, `let x`) and `_x` are bound but not kept. The binding keeps its
-///   sigil: later fields refer to `@x` as `var("@x")`.
+/// - `@x` (a DaeDaLus local, `let x`) is bound as `x` but not kept. As in DaeDaLus, it shares
+///   its name with any field `x`, and the later binding shadows the earlier one for the fields
+///   after it.
+/// - `_x` is bound but not kept.
 /// - `__x` and the empty label are parsed but neither bound nor kept.
 /// - `#x` is bound and kept as `x`, so that a kept field can start with `_`, `__`, `@` or `$`.
 /// - Any other label is bound and kept, unless there is a `$$` field.
@@ -17,7 +19,13 @@ use doodle::{Expr, Format, FormatRef, IntoLabel, Label, helper::*};
 ///
 /// # Panics
 ///
-/// Panics if more than one field is `$$`.
+/// Panics if more than one field is `$$`, if `@` is not followed by a name, or if a kept field's
+/// name is bound again by a later field.
+///
+/// DaeDaLus rejects two fields with the same name as well. It accepts a local that shadows an
+/// earlier field (`x = P; @x = Q`, where the field keeps the value of `P`), but this does not.
+/// The record is built from the variables in scope at the end of the block, so field `x` would
+/// take the value of `Q` instead.
 pub(super) fn record_daedalus<Name: IntoLabel + AsRef<str>>(
     fields: impl IntoIterator<Item = (Name, Format), IntoIter: DoubleEndedIterator>,
 ) -> Format {
@@ -29,7 +37,10 @@ pub(super) fn record_daedalus<Name: IntoLabel + AsRef<str>>(
             Some((Label::from(verbatim.to_owned()), result_ix.is_none()))
         } else if name.is_empty() || name.starts_with("__") {
             None
-        } else if name.starts_with('_') || name.starts_with('@') {
+        } else if let Some(local) = name.strip_prefix('@') {
+            assert!(!local.is_empty(), "record_daedalus: field {ix} is `@` without a name");
+            Some((Label::from(local.to_owned()), false))
+        } else if name.starts_with('_') {
             Some((Label::from(name.to_owned()), false))
         } else if name == "$$" {
             if let Some(prev) = result_ix.replace(ix) {
@@ -46,6 +57,19 @@ pub(super) fn record_daedalus<Name: IntoLabel + AsRef<str>>(
             Some((Label::from(name.to_owned()), result_ix.is_none()))
         };
         fields_ext.push((field, format))
+    }
+    // A kept field's value is read from its variable at the end of the block, so no later
+    // field may rebind that name.
+    for (ix, (fld_info, _)) in fields_ext.iter().enumerate() {
+        if let Some((name, true)) = fld_info {
+            let rebound = fields_ext[ix + 1..]
+                .iter()
+                .any(|(later, _)| later.as_ref().is_some_and(|(l, _)| l == name));
+            assert!(
+                !rebound,
+                "record_daedalus: kept field `{name}` is bound again by a later field"
+            );
+        }
     }
     record_ext(fields_ext, result_ix.is_some())
 }
@@ -149,8 +173,8 @@ mod tests {
         }
     }
 
-    /// `_x` and `@x` fields are bound (later fields can refer to them) but not kept, and `__x`
-    /// fields are dropped, as in `record_auto`.
+    /// `_x` and `@x` fields are bound (later fields can refer to them, `@x` as `x`) but not
+    /// kept, and `__x` fields are dropped, as in `record_auto`.
     #[test]
     fn record_daedalus_locals_not_kept() {
         let value = decode_value(
@@ -159,11 +183,11 @@ mod tests {
                 ("@tag", Format::ANY_BYTE),
                 ("__pad", Format::ANY_BYTE),
                 ("data", repeat_count(var("_len"), Format::ANY_BYTE)),
-                ("tag", compute(var("@tag"))),
+                ("label", compute(var("tag"))),
             ]),
             b"\x02TXab",
         );
-        assert_eq!(record_labels(&value), ["data", "tag"]);
+        assert_eq!(record_labels(&value), ["data", "label"]);
     }
 
     /// Without `$$`, a block that keeps one field is still a record of that field.
@@ -203,6 +227,43 @@ mod tests {
             b"ab",
         );
         assert_eq!(record_labels(&value), ["_raw", "@at"]);
+    }
+
+    /// A field and a later local of the same name: the field is the later binding, so it
+    /// takes that value, and a second local shadows the first for the fields after it.
+    #[test]
+    fn record_daedalus_local_shadowed_by_field() {
+        let value = decode_value(
+            record_daedalus([
+                ("@x", Format::ANY_BYTE),
+                ("@x", Format::ANY_BYTE),
+                ("y", compute(var("x"))),
+                ("x", Format::ANY_BYTE),
+            ]),
+            b"abc",
+        );
+        let doodle::decoder::Value::Record(fields) = value else {
+            panic!("expected a record, found {value:?}")
+        };
+        let fields: Vec<(String, doodle::decoder::Value)> = fields
+            .into_iter()
+            .map(|(l, v)| (l.to_string(), (*v.coerce_mapped_value()).clone()))
+            .collect();
+        assert_eq!(
+            fields,
+            [
+                ("y".to_string(), doodle::decoder::Value::U8(b'b')),
+                ("x".to_string(), doodle::decoder::Value::U8(b'c')),
+            ]
+        );
+    }
+
+    /// A local after a kept field of the same name is rejected, since the record would read
+    /// the local's value for the field.
+    #[test]
+    #[should_panic(expected = "kept field `x` is bound again")]
+    fn record_daedalus_field_shadowed_by_local() {
+        record_daedalus([("x", Format::ANY_BYTE), ("@x", Format::ANY_BYTE)]);
     }
 
     /// Two `$$` fields are rejected.
