@@ -151,16 +151,18 @@ struct Thunk {
 }
 
 struct ThunkView {
-    offset: usize,      // the wrapped ctxt's offset, relative to the root buffer
-    end: usize,         // the wrapped ctxt's end, relative to the root buffer
+    start: usize,       // where the wrapped ctxt's input starts, relative to the root buffer
+    end: usize,         // where the wrapped ctxt's input ends, relative to the root buffer
+    offset: usize,      // the wrapped ctxt's offset: a byte offset, or the bit cursor in bit mode
     kind: BufferKind,
-    mode: BinaryMode,   // Bytes, or Bits { pos, end } relative to `offset`
+    mode: BinaryMode,   // Bytes, or Bits { trim }
 }
 ```
 
-`Force` rebuilds `ReadStream { ctxt: ReadCtxt { input: &root[..end], offset, kind }, mode, root }`
-(see "Reaching the root at force time"). `BinaryMode` is private to `src/read.rs` today and would
-become `pub(crate)`.
+`Force` rebuilds
+`ReadStream { ctxt: ReadCtxt { input: &root[start..end], offset, kind }, mode, root }` (see
+"Reaching the root at force time"). In byte mode `start` is always 0. `BinaryMode` is private to
+`src/read.rs` today and would become `pub(crate)`.
 
 - `OnceCell` rather than `RefCell`: `OnceCell::get` returns a `&Value` tied to the `Rc`, which
   fits doodle's borrowing accessors (`coerce_mapped_value` returns `Coerced<&Self>`). A `RefCell`
@@ -201,19 +203,21 @@ below apply to it unchanged.
 ## Buffers and lifetimes
 
 Both interpreters run on `ReadStream<'a>` (`src/read.rs`, #364 (B)): a `ReadCtxt` plus a
-`BinaryMode`, which is `Bytes` or `Bits { pos, end }` with the bit cursor and bound counted from
-the wrapped ctxt's remaining bytes. `Program::run` and `run_with_loc` take a `ReadCtxt` and wrap it
-with `ReadStream::from_ctxt`, and `View<'a>` (`src/scope.rs`) is `ReadStream<'a>`.
+`BinaryMode`, which is `Bytes` or `Bits { trim: u8 }`. In bit mode, the wrapped ctxt's input is
+re-sliced to start at the byte where `Bits` was entered, its `offset` is the bit cursor, and the
+cursor's bound is `input.len() * 8 - trim`. `Program::run` and `run_with_loc` take a `ReadCtxt`
+and wrap it with `ReadStream::from_ctxt`, and `View<'a>` (`src/scope.rs`) is `ReadStream<'a>`.
 
 ### Where buffers are created
 
 The input to `Program::run::<'input>` lives for all of `'input`, longer than any local in a
-`Decoder::parse` call. Every stream derived from it keeps its wrapped ctxt's start pointer and
-counts that ctxt's offset from that start. In byte mode, `split_at` delegates to
-`ReadCtxt::split_at`, which only cuts off the end. In bit mode, `split_at` leaves the ctxt
-unchanged and narrows `pos`/`end` instead. `Slice`, `ParseFromView`, `WithRelativeOffset`, view
-`Offset` and `Bits` all derive their streams this way, so any such view can be rebuilt from the
-root buffer, the wrapped ctxt's `(offset, end)`, and the mode.
+`Decoder::parse` call. Every byte-mode stream derived from it keeps the root's start pointer and
+counts its offset from there: `split_at` delegates to `ReadCtxt::split_at`, which only cuts off the
+end. `enter_bits` moves the start forward to the current byte, and from then on bit-mode `split_at`
+also only cuts off the end (recording `trim`). `Slice`, `ParseFromView`, `WithRelativeOffset`,
+view `Offset` and `Bits` all derive their streams this way, so the wrapped ctxt's input is always a
+subslice of the root, and any such view can be rebuilt from the root buffer, that subslice's
+`(start, end)`, the offset and the mode.
 
 Exactly one decoder creates a new buffer, in each interpreter:
 
@@ -257,20 +261,24 @@ Proposal: add `root: &'a [u8]` to `ReadStream`, so it becomes `ReadStream { ctxt
   every parse frame without a new parameter.
 - `ReadStream::from_ctxt` sets `root = ctxt.input`. This is correct even for a ctxt that has
   already been split, because `split_at` keeps the start pointer. `split_at`, `seek_to`,
-  `enter_bits` and the other methods carry `root` along unchanged.
+  `enter_bits` and the other methods carry `root` along unchanged, including `enter_bits`, which
+  moves the ctxt's start but not the root's.
 - `DecodeBytes` builds its stream from the outer stream, so that the new buffer inherits the outer
   `root`: e.g. `outer.decode_buffer(&bytes)` in place of today's `ReadStream::from_value(&bytes)`.
   A `&'input [u8]` coerces to the local lifetime, so no `unsafe` is needed.
-- `Defer` checks `view.ctxt.input.as_ptr() == view.root.as_ptr()`. Both buffers are alive at that
-  moment, so comparing pointers is sound. The check also passes in bit mode, because a bit-mode
-  stream's ctxt still points into the outer buffer. If the check fails, it is a decode error
-  ("`Defer` over a non-root buffer").
+- `Defer` checks that `view.ctxt.input` lies within `view.root`, comparing address ranges
+  (`as_ptr_range`). Both buffers are alive at that moment, so the comparison is sound, and `start`
+  is then the difference of the two start addresses. An equality check on the start pointers is
+  not enough: it holds in byte mode, but a bit-mode ctxt starts at the byte where `Bits` was
+  entered. A `DecodeBytes` buffer is a separate live allocation, so its range cannot lie within the
+  root's. If the check fails, it is a decode error ("`Defer` over a non-root buffer").
 - `Force` rebuilds the thunk's stream from the `root` of whatever stream it is handed, even one
   inside some other `DecodeBytes` (see `ThunkView` above).
 
-The cost is 16 more bytes in a type that is passed through every parse frame, on top of what
-`BinaryMode` already adds over `ReadCtxt`. That is worth measuring, given the frame-size comment in
-`Decoder::parse`. Codegen's `View<'a> { buffer, start_offset }` (`src/parser/view.rs`) can carry
+The cost is 16 more bytes in a type that is passed through every parse frame: `ReadStream` would
+grow from 40 bytes to 56, against `ReadCtxt`'s 32. That is worth measuring. Shrinking
+`BinaryMode` from 24 bytes to one word removed about half of the instructions `ReadStream` added
+on a byte-only font decode, because the stream is copied on every read. Codegen's `View<'a> { buffer, start_offset }` (`src/parser/view.rs`) can carry
 the same field.
 
 If thunks over decoded buffers are ever needed: a linked stack of live `DecodeBytes` buffers, each
@@ -289,9 +297,10 @@ at the force site.
 
 Open: whether `Defer` over a bit-mode view is allowed.
 
-- Allowing it costs only the `mode` field, and the rule stays uniform: only views inside
-  `DecodeBytes` are rejected.
-- Forbidding it keeps `ThunkView` byte-only, with the check `mode == Bytes && ptr == root`.
+- Allowing it costs only the `start` and `mode` fields, and the rule stays uniform: only views
+  inside `DecodeBytes` are rejected.
+- Forbidding it keeps `ThunkView` byte-only (no `start` or `mode`), with the check
+  `mode == Bytes && ctxt.input.as_ptr() == root.as_ptr()`.
 
 PDF needs neither, so this is not a PDF requirement. Proposal: allow it, because the rebuild is
 exact.
