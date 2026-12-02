@@ -48,10 +48,13 @@ impl RustKeyword {
         // Ok(_) means 'raw-eligible keyword', Err(_) means 'non-keyword or reserved-raw-keyword'
         let res_kw = Self::STRICT.binary_search(&input.as_ref()).and_then(
             |ix| if Self::RESERVED_RAW.contains(&input.as_ref()) {
-                    log::warn!(
-                        "[codegen::ident]: RustKeyword::dodge passthrough on reserved-raw keyword `{}`",
-                        input
-                    );
+                    // `_` is the wildcard pattern/binding, and is routinely emitted as-is by design
+                    if input != "_" {
+                        log::warn!(
+                            "[codegen::ident]: RustKeyword::dodge passthrough on reserved-raw keyword `{}`",
+                            input
+                        );
+                    }
                     Err(ix)
                 } else {
                     Ok(ix)
