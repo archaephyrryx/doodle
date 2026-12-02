@@ -283,8 +283,6 @@ fn bool_or_any(t: &ValueType) -> bool {
     )
 }
 
-/// The element type of a sequence type `t`: `Any` or `Empty` if `t` is itself, or `None` if `t`
-/// is not a sequence.
 /// Whether `t` can be an [`Expr::FindByKey`] key: an unsigned integer or a byte string, where `Any`
 /// (a not-yet-known type) and `Empty` (never produced) pass, here and as the byte type.
 fn is_key_type_or_any(t: &ValueType) -> bool {
@@ -299,6 +297,8 @@ fn is_key_type_or_any(t: &ValueType) -> bool {
     }
 }
 
+/// The element type of a sequence type `t`: `Any` or `Empty` if `t` is itself, or `None` if `t`
+/// is not a sequence.
 fn seq_elem_or_any(t: ValueType) -> Option<ValueType> {
     match t {
         ValueType::Seq(elem) => Some(*elem),
