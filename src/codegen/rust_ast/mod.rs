@@ -1952,8 +1952,13 @@ impl ToFragment for RustPrimLit {
             RustPrimLit::Numeric(n) => n.to_fragment(),
             RustPrimLit::Char(c) => Fragment::DisplayAtom(Rc::new(*c))
                 .delimit(Fragment::Char('\''), Fragment::Char('\'')),
-            RustPrimLit::String(s) => Fragment::String(s.clone())
-                .delimit(Fragment::string("r#\""), Fragment::string("\"#")),
+            RustPrimLit::String(s) => {
+                let hashes = "#".repeat(raw_str_hashes(s));
+                Fragment::String(s.clone()).delimit(
+                    Fragment::string(format!("r{hashes}\"")),
+                    Fragment::string(format!("\"{hashes}")),
+                )
+            }
         }
     }
 }
@@ -1963,6 +1968,18 @@ impl ToFragment for RustPrimLit {
 /// When using [`MethodSpecifier::Arbitrary`], [`SubIdent::ByName`] should be used, and [`SubIdent::ByPosition`] is not typically valid.
 ///
 /// If a [`CommonMethod`] is defined for the method in question, or ought be defined, then [`MethodSpecifier::Common`] should be used over
+/// Number of `#`s a raw string literal around `s` needs: one more than the longest run of `#`s
+/// following a `"` in `s` (so `s` cannot end the literal early), and at least one.
+fn raw_str_hashes(s: &str) -> usize {
+    let longest = s
+        .split('"')
+        .skip(1)
+        .map(|rest| rest.len() - rest.trim_start_matches('#').len())
+        .max()
+        .unwrap_or(0);
+    longest + 1
+}
+
 /// [`MethodSpecifier::Arbitrary`].
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum MethodSpecifier {
@@ -4282,6 +4299,26 @@ mod test {
     #[test]
     fn lt_param_skips_builtin_lifetimes() {
         let view = RustType::ViewObject(lt("input"));
+    /// A string literal is printed raw with enough `#`s that its text cannot end it early (such
+    /// as a `FailWith` message containing `"#`), and with one `#` otherwise.
+    #[test]
+    fn str_lit_hashes_outnumber_quote_hash_runs() {
+        let print = |s: &str| RustExpr::str_lit(s.to_owned()).to_fragment().to_string();
+        assert_eq!(print("plain {x}"), r##"r#"plain {x}"#"##);
+        assert_eq!(
+            print("# not after a quote"),
+            r##"r#"# not after a quote"#"##
+        );
+        assert_eq!(
+            print(r##"expected "#" marker"##),
+            r###"r##"expected "#" marker"##"###
+        );
+        assert_eq!(
+            print(r###"a "## b "# c ""###),
+            r####"r###"a "## b "# c ""###"####
+        );
+    }
+
         let expect_input = |ty: RustType| {
             assert_eq!(ty.lt_param().map(|id| id.name().as_ref()), Some("input"), "{ty:?}")
         };
