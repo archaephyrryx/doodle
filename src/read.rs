@@ -837,11 +837,15 @@ impl<'a> ReadStream<'a> {
     ///
     /// In bits-mode, whole bytes are shown instead, starting from the byte that holds the bit at
     /// the cursor (bit `pos % 8` of the first byte, for bit-offset `pos`), so the snapshot lines up
-    /// with the offset in either mode.
+    /// with the offset in either mode. Once no bits remain the snapshot is empty, even if the
+    /// stream was split partway through its last byte.
     pub fn snapshot_buffer(self, limit: Option<usize>) -> Vec<u8> {
         let ReadStream { ctxt, mode } = self;
         let slice = match mode {
             BinaryMode::Bytes => ctxt.remaining(),
+            // a mid-byte split keeps the byte holding the split, so the cursor can sit inside it
+            // with none of its bits left to read
+            BinaryMode::Bits { .. } if self.remaining_len() == 0 => &[],
             // `pos <= input.len() * 8`, so this is in bounds
             BinaryMode::Bits { .. } => &ctxt.input[ctxt.offset / 8..],
         };
@@ -931,6 +935,14 @@ mod tests {
             bits.seek_to(720).unwrap().snapshot_buffer(Some(4)),
             [] as [u8; 0]
         );
+
+        // split partway through byte 76: the stream keeps that byte but trims its last 5 bits,
+        // so once its 3 kept bits are read there is nothing left to show
+        let (fst, _) = bits.split_at(8).unwrap();
+        assert_eq!(fst.snapshot_buffer(Some(4)), [75, 76]);
+        let end = fst.seek_to(531).unwrap();
+        assert_eq!(end.remaining_len(), 0);
+        assert_eq!(end.snapshot_buffer(Some(4)), [] as [u8; 0]);
     }
 
     #[test]
