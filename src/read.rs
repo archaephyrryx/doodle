@@ -835,25 +835,19 @@ impl<'a> ReadStream<'a> {
     ///
     /// If `limit` is provided, up to that many bytes will be shown.
     ///
-    /// In bits-mode, whole-bytes are shown instead, starting from the byte where bits-mode was
-    /// entered, either to the end of the bit-stream or to `pos + limit` (as number of bits to show).
+    /// In bits-mode, whole bytes are shown instead, starting from the byte that holds the bit at
+    /// the cursor (bit `pos % 8` of the first byte, for bit-offset `pos`), so the snapshot lines up
+    /// with the offset in either mode.
     pub fn snapshot_buffer(self, limit: Option<usize>) -> Vec<u8> {
         let ReadStream { ctxt, mode } = self;
-        match mode {
-            BinaryMode::Bytes => {
-                let slice = ctxt.remaining();
-                let len = slice.len();
-                let n = limit.map_or(len, |n| len.min(n));
-                slice[..n].to_owned()
-            }
-            BinaryMode::Bits { .. } => {
-                let pos = ctxt.offset;
-                let slice = ctxt.input;
-                let len = slice.len();
-                let n = limit.map_or(len, |n| len.min((n + pos).div_ceil(8)));
-                slice[..n].to_owned()
-            }
-        }
+        let slice = match mode {
+            BinaryMode::Bytes => ctxt.remaining(),
+            // `pos <= input.len() * 8`, so this is in bounds
+            BinaryMode::Bits { .. } => &ctxt.input[ctxt.offset / 8..],
+        };
+        let len = slice.len();
+        let n = limit.map_or(len, |n| len.min(n));
+        slice[..n].to_owned()
     }
 
     /// Remaining length of the buffer, i.e. how many successive [`ReadStream::read_byte`] calls
@@ -914,6 +908,29 @@ mod tests {
         let after = ReadStream::exit_bits(outer, fst_end);
         assert_eq!(after.offset(), 3);
         assert_eq!(after.read_byte().unwrap().0, 0xBB);
+    }
+
+    /// In either mode the snapshot starts where the cursor is (in bits-mode, at the byte holding
+    /// the cursor's bit) and holds up to `limit` bytes.
+    #[test]
+    fn snapshot_buffer_starts_at_cursor() {
+        let input: Vec<u8> = (0..100).collect();
+        let bytes = ReadStream::from_value(&input).seek_to(75).unwrap();
+        assert_eq!(bytes.snapshot_buffer(Some(4)), [75, 76, 77, 78]);
+
+        let bits = ReadStream::from_value(&input)
+            .seek_to(10)
+            .unwrap()
+            .enter_bits();
+        // bit 523 since entering bits-mode is bit 3 of byte 10 + 65 = 75
+        let bits = bits.seek_to(523).unwrap();
+        assert_eq!(bits.snapshot_buffer(Some(4)), [75, 76, 77, 78]);
+        // short of `limit` at the end of the stream, and empty once all bits are read
+        assert_eq!(bits.seek_to(712).unwrap().snapshot_buffer(Some(4)), [99]);
+        assert_eq!(
+            bits.seek_to(720).unwrap().snapshot_buffer(Some(4)),
+            [] as [u8; 0]
+        );
     }
 
     #[test]
