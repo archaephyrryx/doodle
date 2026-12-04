@@ -218,7 +218,8 @@ mod tests {
 
     #[test]
     fn sanitize_label_dodges_only_standalone() {
-        let sanitize = |s: &'static str, standalone| sanitize_label(&Label::Borrowed(s), standalone);
+        let sanitize =
+            |s: &'static str, standalone| sanitize_label(&Label::Borrowed(s), standalone);
         assert_eq!(sanitize("type", true), "r#type");
         assert_eq!(sanitize("type", false), "type");
         assert_eq!(sanitize("Self", true), "Self");

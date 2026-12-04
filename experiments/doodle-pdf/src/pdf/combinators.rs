@@ -38,7 +38,10 @@ pub(super) fn record_daedalus<Name: IntoLabel + AsRef<str>>(
         } else if name.is_empty() || name.starts_with("__") {
             None
         } else if let Some(local) = name.strip_prefix('@') {
-            assert!(!local.is_empty(), "record_daedalus: field {ix} is `@` without a name");
+            assert!(
+                !local.is_empty(),
+                "record_daedalus: field {ix} is `@` without a name"
+            );
             Some((Label::from(local.to_owned()), false))
         } else if name.starts_with('_') {
             Some((Label::from(name.to_owned()), false))

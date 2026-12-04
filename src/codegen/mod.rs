@@ -4935,9 +4935,9 @@ pub fn generate_code(module: &FormatModule, top_format: &Format) -> impl ToFragm
                                 Box::new(RustType::Atom(AtomType::TypeRef(LocalType::LocalDef(
                                     *ix,
                                     name.clone(),
-                                    type_decl
-                                        .lt_param()
-                                        .map(|lt| Box::new(UseParams::from_lt(RustLt::Named(lt.clone())))),
+                                    type_decl.lt_param().map(|lt| {
+                                        Box::new(UseParams::from_lt(RustLt::Named(lt.clone())))
+                                    }),
                                 )))),
                                 type_parse_info,
                             ),
@@ -4996,7 +4996,10 @@ pub fn generate_code(module: &FormatModule, top_format: &Format) -> impl ToFragm
     for (ix, ref mut decoder_fn) in sourcemap.decoder_skels.into_iter().enumerate() {
         decoder_fn.rebind(&table);
         if let Some(name) = &decoder_fn.adhoc_name {
-            let replacement_name = Label::from(format!("Decoder_{}", rust_ast::ident::sanitize_label(name, false)));
+            let replacement_name = Label::from(format!(
+                "Decoder_{}",
+                rust_ast::ident::sanitize_label(name, false)
+            ));
             // If the ideal name already exists, prevent it from being reused
             if fn_renames.contains(&replacement_name) {
                 let _ = decoder_fn.adhoc_name.take();
@@ -5949,11 +5952,8 @@ impl<'a> Elaborator<'a> {
 
     fn get_gt_from_index(&mut self, index: usize) -> GenType {
         let var = UVar::new(index);
-        self.codegen.lift_uvar(
-            &self.tc,
-            var,
-            &rust_ast::lt(model::DEFAULT_LT),
-        )
+        self.codegen
+            .lift_uvar(&self.tc, var, &rust_ast::lt(model::DEFAULT_LT))
     }
 
     fn elaborate_num_tree(&mut self, n_expr: &NumExpr) -> TypedNumExpr<GenType> {

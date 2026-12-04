@@ -62,7 +62,8 @@ impl GenType {
             GenType::Def((ix, lbl), RustTypeDecl { lt, .. }) => Some((
                 *ix,
                 lbl,
-                lt.clone().map(|lt| Box::new(RustParams::from_lt(RustLt::Named(lt)))),
+                lt.clone()
+                    .map(|lt| Box::new(RustParams::from_lt(RustLt::Named(lt)))),
             )),
             GenType::Inline(RustType::Atom(AtomType::TypeRef(LocalType::LocalDef(
                 ix,

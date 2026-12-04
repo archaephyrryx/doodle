@@ -431,7 +431,9 @@ pub mod smallsorts {
                                 Mut::Mutable,
                                 RustType::Verbatim(
                                     Label::Borrowed("ReadCtxt"),
-                                    Some(Box::new(UseParams::from_lt(RustLt::Named(method_lt.clone())))),
+                                    Some(Box::new(UseParams::from_lt(RustLt::Named(
+                                        method_lt.clone(),
+                                    )))),
                                 ),
                             );
                             let ret = on_type.clone();
@@ -508,7 +510,9 @@ pub mod smallsorts {
                                 Mut::Mutable,
                                 RustType::Verbatim(
                                     Label::Borrowed("ReadCtxt"),
-                                    Some(Box::new(UseParams::from_lt(RustLt::Named(method_lt.clone())))),
+                                    Some(Box::new(UseParams::from_lt(RustLt::Named(
+                                        method_lt.clone(),
+                                    )))),
                                 ),
                             );
                             let ret = on_type.clone();
